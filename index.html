@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>패링 프로토타입</title>
+<title>패링 프로젝트</title>
 <style>
   body { margin: 0; background: #0d0e16; color: #c8cbd8; font-family: "Malgun Gothic", sans-serif;
          display: flex; flex-direction: column; align-items: center; }
@@ -13,6 +13,17 @@
   #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
          pointer-events: none; text-align: center; white-space: pre-line; font-weight: 800;
          font-size: clamp(18px, 4vw, 40px); color: #fff; text-shadow: 0 3px 0 #000; }
+  #overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+             background: rgba(10, 11, 20, 0.82); gap: 1.2vw; }
+  #overlay[hidden] { display: none; }
+  #ovTitle { margin: 0; font-size: clamp(22px, 5vw, 48px); font-weight: 800; color: #fff; letter-spacing: 0.08em; text-shadow: 0 3px 0 #000; }
+  #ovList { display: flex; flex-direction: column; gap: 2px; width: min(86%, 560px); }
+  #ovList .item { display: flex; align-items: baseline; gap: 12px; padding: 5px 12px; border-left: 3px solid transparent;
+                  cursor: pointer; font-size: clamp(12px, 1.9vw, 18px); color: #8b93a8; }
+  #ovList .item.sel { border-left-color: #ffcd75; background: rgba(255, 205, 117, 0.12); color: #fff; }
+  #ovList .label { font-weight: 700; min-width: 5.5em; }
+  #ovList .sub { font-size: 0.78em; opacity: 0.8; }
+  #ovHint { font-size: clamp(10px, 1.4vw, 13px); color: #6b7386; }
   #help { width: min(96vw, 960px); font-size: 14px; line-height: 1.7; }
   #help b { color: #ffcd75; }
 </style>
@@ -21,15 +32,23 @@
 <div id="wrap">
   <div id="game"></div>
   <div id="msg"></div>
+  <div id="overlay" hidden>
+    <h1 id="ovTitle"></h1>
+    <div id="ovList"></div>
+    <div id="ovHint"></div>
+  </div>
 </div>
 <div id="help">
-  <p><b>조작</b> — 이동: ← → 또는 A D / 패링: 스페이스, J, K 또는 마우스 클릭 / 대시: Shift 또는 L (방향키 없이 누르면 뒤로) / 재시작: R</p>
+  <p><b>조작</b> — 이동: ← → 또는 A D / 패링: 스페이스, J, K 또는 마우스 클릭 / 대시: Shift 또는 L (방향키 없이 누르면 뒤로) / 재시작: R / 일시정지: Esc 또는 P</p>
   <p><b>읽는 법</b> — 색 신호 없이 동작을 보고 패링합니다. 검을 머리 위로 들면 내려치기(느림), 수평으로 뒤로 당기면 찌르기(빠름).
      자세를 얼마나 오래 잡을지는 매번 다르지만, 검이 움직이기 시작한 뒤 닿기까지의 시간은 종류마다 항상 같습니다.
      보라색 공격만 패링할 수 없어 대시로 피합니다.</p>
   <p><b>패턴</b> — 검이 두 겹이면 연속 찌르기(세 번 연달아 들어옵니다). 웅크렸다가 뛰어오르면 점프 내려찍기(떨어지는 순간에 패링).
      검을 뒤로 낮게 빼면 검기를 날립니다. 검기를 패링하면 되돌아가 적을 맞히고 게이지가 크게 찹니다.</p>
-  <p><b>비교용</b> — 1 키: 노란 섬광 신호 켜기/끄기 (현재: <b id="sig">꺼짐</b>)</p>
+  <p><b>상대</b> — <b id="ename"></b></p>
+  <p><b>모드</b> — 연속 도전은 쓰러뜨릴 때마다 다음 상대가 나오고 체력이 두 칸 회복됩니다. 상대를 직접 고르면 그 한 명과만 싸웁니다.</p>
+  <p><b>궁수</b> — 흰 화살은 패링하면 되돌아가 궁수를 맞힙니다. 높이 쏜 화살은 바닥의 빨간 표시 자리에 떨어지니 그 순간 패링하거나 자리를 피하세요. 보라색 화살은 대시로 통과합니다.</p>
+  <p><b>비교용</b> — 9 키: 노란 섬광 신호 켜기/끄기 (현재: <b id="sig">꺼짐</b>)</p>
   <p><b>규칙</b> — 빨간 적의 공격을 맞는 순간에 패링하면 튕겨내고 노란 게이지가 쌓입니다.
      게이지가 가득 차면 적이 물러났다가 붉게 빛나는 결정타를 날립니다. 줄어드는 원이 적에게 닿는 순간 패링하면 카운터가 들어갑니다.
      결정타는 판정이 더 좁습니다. 카운터 3번이면 승리.</p>
