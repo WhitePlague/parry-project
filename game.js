@@ -3,13 +3,14 @@ const W = 320, H = 180, GROUND = 140;
 
 // ── 튜닝 값: 손맛은 여기 숫자를 바꿔가며 잡는다 (시간 단위: 초) ──
 const T = {
-  parryWindow: 0.25,     // 일반 패링 판정 시간
+  parryWindow: 0.18,     // 일반 패링 판정 시간 (0.25에서 좁힘: 대충 눌러서는 안 막힌다)
   heavyWindow: 0.14,     // 결정타 패링 판정 시간 (더 좁음)
-  parryRecover: 0.18,    // 패링 실패 후 빈틈
+  parryRecover: 0.08,    // 패링 실패 후 빈틈 (0.18에서 줄임: 한 번 빗나가도 연속 공격의 다음 타는 다시 누를 수 있다)
+  holdMul: 0.6,          // 준비 자세를 잡는 시간 배율. 패턴에 적힌 0.3~0.8초짜리에 곱한다. 낮출수록 템포가 빨라진다 (휘두르는 시간은 안 바뀐다)
   playerSpeed: 70,
   playerHP: 5,
   enemyHP: 3,            // 카운터를 몇 번 넣어야 이기는가
-  gaugePerParry: 20,     // 패링 1회당 자세 게이지
+  gaugeMul: 0.7,         // 게이지가 차는 속도 배율. 적마다 정한 값(gaugePer)에 곱한다. 낮출수록 한 판이 길어진다
   gaugeDecay: 5,         // 초당 게이지 감소
   gaugeDecayDelay: 1.5,  // 마지막 패링 후 감소 시작까지
   gaugeLossOnHit: 15,    // 맞았을 때 게이지 손실
@@ -34,54 +35,84 @@ const T = {
 
 // 공격 종류. 준비 자세(hold)는 길이가 제각각이지만, 휘두르는 동작(release)은 종류마다 항상 같다.
 // → 자세를 얼마나 오래 잡든, 검이 움직이기 시작하면 닿기까지의 시간은 일정하다. 이걸 몸으로 익히는 게임.
-const RELEASE = { o: 0.30, t: 0.28, u: 0.30, f: 0.28, j: 0.55, s: 0.34, a: 0.30, l: 0.30, p: 0.36 };   // o 내려치기(느림) / t 찌르기(빠름) / u 패링 불가(보라, 대시로 회피)
+const RELEASE = { o: 0.30, t: 0.28, u: 0.30, f: 0.28, j: 0.55, s: 0.34, a: 0.30, l: 0.30, p: 0.36, r: 0.29 };
+// r 올려치기: 몸을 낮추고 검끝을 땅으로 내렸다가 아래에서 위로 올려 벤다
+const R = (h) => ({ k: 'r', h });   // o 내려치기(느림) / t 찌르기(빠름) / u 패링 불가(보라, 대시로 회피)
 // f 연속 찌르기(한 번 준비하고 세 번 찌른다) / j 점프 내려찍기(떨어지는 걸 보고 맞춘다) / s 검기(날아오는 걸 쳐내면 되돌아가 적을 맞힌다)
 const O = (h) => ({ k: 'o', h }), Th = (h) => ({ k: 't', h }), U = (h) => ({ k: 'u', h });
 const F = (h) => ({ k: 'f', h }), J = (h) => ({ k: 'j', h }), S = (h) => ({ k: 's', h });
 // 활 전용: a 화살(n발 연사 가능) / l 곡사(높이 쏘아 머리 위로 떨어진다) / p 관통 화살(보라, 패링 불가)
 const A = (h, n = 1) => ({ k: 'a', h, n }), L = (h) => ({ k: 'l', h }), P = (h) => ({ k: 'p', h });
 const SHOT = { s: 1, a: 1, l: 1, p: 1 };   // 근접 판정 대신 무언가를 날리는 공격
+// 허를 찌르는 변칙. 속임수는 "자세"에만 있고, 휘두르는 시간과 움찔 신호는 그대로다. 반드시 진짜 공격으로 끝난다.
+// M 변초: pre 자세를 ph초 동안 잡다가, 자세를 바꿔 to 공격을 한다 (내려칠 듯하다가 찌르기)
+// X 넘어치기: 머리 위를 스쳐 반대편으로 넘어간 뒤 공격한다
+const M = (pre, ph, to) => ({ ...to, pre, ph });
+const X = (a) => ({ ...a, cross: true });
+// B 물러났다 치기: 연속 공격 도중 뒤로 훌쩍 빠졌다가, 다시 파고들며 공격한다. 박자가 한 번 끊긴다
+const B = (a) => ({ ...a, back: true });
 
 // 단계별 공격 패턴. 괄호 안 숫자는 준비 자세를 잡고 있는 시간.
 // 첫 타는 0.3~0.45로 자세를 보여주고, 이어지는 타격은 0.08~0.15로 짧게 → "샥, 샥, 샥" 하는 일정한 박자.
 // 0.9 이상은 일부러 길게 모으는 엇박 — 모으는 동안 몸을 떤다.
+// 단계(페이즈)마다 성격이 다르다. 체력이 한 칸 깎일 때마다 넘어간다.
+//   1단계 기본기: 정직한 공격을 짧게. 자세와 박자를 익히는 구간
+//   2단계 변칙: 변초, 넘어치기, 물러났다 치기. 자세를 믿으면 속는다
+//   3단계 몰아치기: 길고 빠른 연속 공격에 전부 섞여 나온다
+const PHASE_NAMES = ['기본기', '변칙', '몰아치기'];
 const PATTERNS = [
-  [[O(0.45), O(0.15)], [Th(0.45), Th(0.12), Th(0.12)], [O(0.45), Th(0.12), O(0.15)], [O(0.45), U(0.35), O(0.15)], [O(0.95), Th(0.12)],
-   [F(0.45)], [J(0.35), O(0.15)], [S(0.45), O(0.50)]],
-  [[Th(0.35), Th(0.10), Th(0.10), O(0.15)], [O(0.95), O(0.12), Th(0.10)], [O(0.35), Th(0.10), U(0.35), Th(0.12)], [O(0.35), O(0.12), O(0.90), Th(0.10)], [U(0.40), Th(0.10), Th(0.10)],
-   [S(0.35), S(0.20), Th(0.30)], [F(0.35), O(0.12)], [J(0.30), Th(0.10), Th(0.10)], [O(0.35), J(0.15)]],
+  [[O(0.45), O(0.15)], [Th(0.45), Th(0.12), Th(0.12)], [O(0.45), R(0.15)], [O(0.45), U(0.35), O(0.15)], [O(0.95), Th(0.12)],
+   [F(0.45)], [J(0.35), O(0.15)], [S(0.45), O(0.50)], [R(0.45), O(0.15)]],
+  [[M('o', 0.50, Th(0.15))], [M('o', 0.45, R(0.15)), Th(0.12)], [M('r', 0.45, O(0.15))], [M('t', 0.40, O(0.15)), Th(0.12)], [X(O(0.40)), Th(0.12)], [O(0.35), M('o', 0.45, U(0.25))],
+   [O(0.35), B(Th(0.40))], [Th(0.35), Th(0.10), B(J(0.30))], [O(0.35), B(S(0.30)), Th(0.30)],
+   [O(0.35), O(0.12), O(0.90), Th(0.10)], [X(Th(0.40)), B(O(0.40))]],
   [[Th(0.25), Th(0.08), Th(0.08), Th(0.08), O(0.12)], [O(1.00), Th(0.08), O(0.90), Th(0.08)], [U(0.30), Th(0.08), Th(0.08), O(0.12)], [O(0.25), O(0.10), Th(0.90), Th(0.08), Th(0.08)], [O(0.30), Th(0.08), U(0.30), O(0.10), Th(0.08)],
-   [S(0.30), J(0.10), F(0.12)], [F(0.25), F(0.15)], [J(0.25), U(0.30), F(0.10)], [S(0.25), S(0.15), S(0.15), J(0.20)]],
+   [S(0.30), J(0.10), F(0.12)], [F(0.25), F(0.15)], [J(0.25), U(0.30), F(0.10)], [S(0.25), S(0.15), S(0.15), J(0.20)],
+   [M('o', 0.40, Th(0.10)), M('t', 0.30, O(0.10))], [X(Th(0.35)), X(O(0.35))], [M('o', 0.50, F(0.12))],
+   [Th(0.25), Th(0.08), B(O(0.35)), Th(0.08)], [O(0.30), B(J(0.25)), B(Th(0.35))], [O(0.30), R(0.10), Th(0.08), O(0.12)]],
 ];
 
-// ── 적 목록. 무기마다 간격, 속도, 쓰는 공격이 다르다 ──
+// ── 적 목록. 무기마다 "받아내는 느낌"과 규칙이 다르다 ──
 // far/near: 유지하려는 거리 / stop: 파고들어 멈추는 거리 / reach: 공격이 닿는 거리 / rel: 이 적만의 휘두르는 시간
+// feel: 패링했을 때의 감각 — stop 멈춤 배율 / shake 흔들림 / pitch 소리 높이 / ekx 적이 밀리는 힘 / defl 적이 다음 동작으로 넘어가는 시간
+//   검객: 기준. 받아내면 적이 밀려난다
+//   쌍검: 가볍다. 받아내도 거의 안 밀리고 바로 다음 타가 온다. 손이 바빠진다
+//   창병: 멀리서 찌르고 빠진다(hitRun). 한 번 찌를 때마다 뒤로 빠졌다가 다시 길게 파고든다
+//   대검: 무겁다(heft). 받아내면 내가 밀리고, 손이 저려서(numb) 잠깐 패링을 못 한다 → 바로 이어지는 타격은 대시로 피해야 한다
 const ENEMIES = [
-  { name: '검객', desc: '기본기. 베기, 찌르기, 검기', col: 0xb13e53, w: 14, h: 26, weapon: 'sword', len: 18, bw: 1,
+  { name: '검객', desc: '기본기. 베기, 찌르기, 올려치기, 검기', col: 0xb13e53, w: 14, h: 26, weapon: 'sword', len: 18, bw: 1,
     hp: 3, far: 72, near: 44, stop: 26, reach: 40, gaugePer: 20, rel: {}, patterns: PATTERNS },
-  { name: '쌍검', desc: '빠르고 많이 때린다. 박자로 받아내기', col: 0x38b764, w: 12, h: 24, weapon: 'dual', len: 13, bw: 1,
-    hp: 3, far: 64, near: 40, stop: 24, reach: 38, gaugePer: 12, flGap: 0.24, rel: { o: 0.27, t: 0.26, f: 0.26 }, patterns: [
-      [[F(0.40)], [Th(0.40), Th(0.08), O(0.10)], [F(0.35), O(0.12)], [O(0.35), O(0.08), Th(0.08), Th(0.08)], [U(0.40), F(0.15)]],
-      [[F(0.30), F(0.12)], [Th(0.30), O(0.08), Th(0.08), O(0.08), Th(0.08)], [J(0.25), F(0.10)], [F(0.30), U(0.30), Th(0.10)], [O(0.90), F(0.08)]],
-      [[F(0.25), F(0.10), O(0.10)], [Th(0.20), Th(0.06), Th(0.06), O(0.06), O(0.06), Th(0.06)], [J(0.20), F(0.08), U(0.30)], [F(0.20), O(0.85), F(0.08)], [U(0.30), F(0.10), F(0.10)]],
+  { name: '쌍검', desc: '가볍고 빠르다. 받아내도 안 밀리고 계속 붙는다', col: 0x38b764, w: 12, h: 24, weapon: 'dual', len: 13, bw: 1,
+    hp: 3, far: 64, near: 40, stop: 24, reach: 38, gaugePer: 12, flGap: 0.24, rel: { o: 0.27, t: 0.26, f: 0.26, r: 0.26 },
+    feel: { stop: 0.55, shake: 0.006, pitch: 1.5, ekx: 50, defl: 0.06 }, patterns: [
+      [[F(0.40)], [Th(0.40), Th(0.08), O(0.10)], [F(0.35), O(0.12)], [O(0.35), O(0.08), Th(0.08), Th(0.08)], [U(0.40), F(0.15)], [O(0.35), R(0.08), O(0.08), R(0.08)]],
+      [[X(F(0.35))], [F(0.30), B(F(0.35))], [O(0.90), F(0.08)], [Th(0.30), X(O(0.30)), Th(0.08)], [F(0.30), U(0.30), Th(0.10)], [J(0.25), B(F(0.30))]],
+      [[F(0.30), F(0.12)], [Th(0.30), O(0.08), Th(0.08), O(0.08), Th(0.08)], [F(0.25), F(0.10), O(0.10)], [Th(0.20), Th(0.06), Th(0.06), O(0.06), O(0.06), Th(0.06)], [J(0.20), F(0.08), U(0.30)], [F(0.20), O(0.85), F(0.08)], [U(0.30), F(0.10), F(0.10)], [X(Th(0.30)), X(Th(0.30)), F(0.10)], [Th(0.20), O(0.06), B(J(0.25)), F(0.08)]],
     ] },
-  { name: '창병', desc: '멀리서 길게 찌른다. 엇박이 많다', col: 0xef7d57, w: 14, h: 28, weapon: 'spear', len: 34, bw: 1,
-    hp: 3, far: 104, near: 72, stop: 46, reach: 60, gaugePer: 22, rel: { t: 0.30, f: 0.30, o: 0.34, u: 0.34, j: 0.60 }, patterns: [
-      [[Th(0.50)], [Th(0.50), Th(0.30)], [O(0.50), Th(0.20)], [U(0.50), Th(0.30)], [Th(1.00), Th(0.15)]],
-      [[F(0.40)], [Th(0.40), O(0.20), Th(0.15)], [J(0.35), Th(0.20)], [Th(0.35), U(0.35), Th(0.20)], [O(1.00), F(0.15)]],
-      [[F(0.30), Th(0.90)], [J(0.30), F(0.15)], [Th(0.30), Th(0.12), U(0.30), Th(0.15)], [O(0.30), Th(0.10), O(0.95), Th(0.10)], [U(0.35), J(0.20), Th(0.15)]],
+  { name: '창병', desc: '멀리서 찌르고 빠진다. 찌를 때마다 물러났다가 다시 파고든다', col: 0xef7d57, w: 14, h: 28, weapon: 'spear', len: 34, bw: 1,
+    hp: 3, far: 104, near: 72, stop: 46, reach: 60, gaugePer: 22, rel: { t: 0.30, f: 0.30, o: 0.34, u: 0.34, j: 0.60, r: 0.32 },
+    hitRun: true, feel: { pitch: 1.15, ekx: 90 }, patterns: [
+      [[Th(0.50)], [Th(0.50), Th(0.30)], [O(0.50), Th(0.20)], [U(0.50), Th(0.30)], [Th(1.00), Th(0.15)], [Th(0.50), R(0.30)]],
+      [[M('t', 0.50, O(0.20))], [Th(0.40), B(Th(0.45))], [O(1.00), F(0.15)], [M('o', 0.50, Th(0.15)), Th(0.20)], [Th(0.35), U(0.35), B(Th(0.40))], [B(J(0.35)), Th(0.20)]],
+      [[F(0.40), Th(0.15)], [Th(0.40), O(0.20), Th(0.15)], [F(0.30), Th(0.90)], [J(0.30), F(0.15)], [Th(0.30), Th(0.12), U(0.30), Th(0.15)], [O(0.30), Th(0.10), O(0.95), Th(0.10)], [U(0.35), J(0.20), Th(0.15)], [M('o', 0.50, Th(0.12)), Th(0.12)], [F(0.30), B(J(0.30)), Th(0.15)]],
     ] },
   { name: '궁수', desc: '거리를 벌리고 쏜다. 화살을 쳐내 되돌려야 게이지가 찬다', col: 0x3b8ea5, w: 12, h: 24, weapon: 'bow', len: 0, bw: 1,
     hp: 3, far: 170, near: 110, stop: 26, reach: 40, gaugePer: 20, reflectGauge: 25, rel: {}, patterns: [
       [[A(0.50)], [A(0.50), A(0.40)], [L(0.50)], [A(0.45, 3)], [P(0.60), A(0.40)]],
-      [[A(0.35, 3)], [L(0.40), A(0.25)], [A(0.35), P(0.40), A(0.30)], [L(0.35), L(0.30)], [A(0.90), A(0.15, 2)]],
-      [[A(0.30, 3), P(0.35)], [L(0.30), A(0.20, 2), L(0.30)], [P(0.35), A(0.20, 3)], [L(0.25), L(0.20), A(0.20)], [A(0.90), A(0.12, 3)]],
+      [[X(A(0.50))], [A(0.35), X(A(0.45))], [L(0.40), A(0.25)], [A(0.35), P(0.40), A(0.30)], [L(0.35), X(A(0.45))], [A(0.90), A(0.15, 2)]],
+      [[A(0.35, 3)], [L(0.35), L(0.30)], [A(0.30, 3), P(0.35)], [L(0.30), A(0.20, 2), L(0.30)], [P(0.35), A(0.20, 3)], [L(0.25), L(0.20), A(0.20)], [A(0.90), A(0.12, 3)]],
     ] },
-  { name: '대검', desc: '느리지만 두 칸씩 깎는다. 내려찍기를 피해 달아나면 충격파가 온다', col: 0x8b9bb4, w: 20, h: 32, weapon: 'great', len: 28, bw: 3,
-    hp: 3, far: 80, near: 50, stop: 32, reach: 48, gaugePer: 34, dmg: 2, wave: true, rel: { o: 0.42, u: 0.42, j: 0.65, t: 0.36 }, patterns: [
-      [[O(0.60)], [O(0.60), O(0.40)], [J(0.50)], [U(0.60)], [O(1.20)]],
-      [[O(0.50), O(0.30), O(0.30)], [J(0.40), O(0.30)], [O(1.20), O(0.20)], [U(0.50), J(0.30)], [Th(0.50), O(0.30)]],
-      [[O(0.40), O(0.25), U(0.40)], [J(0.35), J(0.30)], [O(1.30), O(0.15), O(1.00)], [U(0.40), O(0.20), J(0.30)], [Th(0.40), Th(0.20), O(0.25)]],
+  // 대검은 "무게"로 다르다. 오래 버티다가(매번 길이가 다르다) 빠르게 내리꽂고, 받아내도 내가 크게 밀린다.
+  // heft: 패링해도 버티고 서서 플레이어를 밀어낸다 / pwin: 패링 판정이 좁다 / jit: 모으는 시간이 최대 이 비율만큼 더 길어진다
+  // 보라색 내려치기를 피하면 땅을 가른 충격파(흰색)가 뒤따른다. 이건 쳐내서 되돌릴 수 있다.
+  // 찌르기는 없다(noThrust). 내려치기와 올려치기(내려친 검을 그대로 끌어올린다)로만 싸우고, 결정타도 찌르기 형태를 쓰지 않는다.
+  // 짧게 이어지는 타격(0.12~0.15)은 손이 저린 동안 들어오므로 대시로 피한다. 길게 다시 드는 타격(0.5 이상)은 다시 받아낼 수 있다.
+  { name: '대검', desc: '묵직하다. 받아내면 밀리고 손이 저려 잠깐 패링을 못 한다. 이어지는 타격은 피할 것', col: 0x8b9bb4, w: 20, h: 32, weapon: 'great', len: 28, bw: 3,
+    hp: 3, far: 80, near: 50, stop: 32, reach: 48, gaugePer: 28, dmg: 2, wave: true, heft: true, numb: 0.7, pwin: 0.16, jit: 0.5, holdMul: 0.8, noThrust: true,
+    rel: { o: 0.34, u: 0.36, j: 0.60, r: 0.34 }, patterns: [
+      [[O(0.60)], [O(0.60), R(0.15)], [J(0.50)], [U(0.60)], [O(0.90)], [R(0.60)], [O(0.60), O(0.60)], [R(0.55), O(0.15)]],
+      [[M('o', 0.70, R(0.20))], [O(0.50), B(J(0.40))], [O(0.90), R(0.12)], [M('o', 0.60, U(0.30))], [R(0.50), B(O(0.50))], [U(0.50), J(0.30)], [X(O(0.55)), R(0.12)], [M('r', 0.60, O(0.20))]],
+      [[O(0.50), R(0.15), O(0.55)], [J(0.40), R(0.15), O(0.55)], [O(0.40), O(0.55), U(0.40)], [X(O(0.45)), X(R(0.45))], [U(0.45), O(0.12), R(0.55)], [J(0.35), J(0.30)], [O(1.30), R(0.15), O(1.00)], [U(0.40), O(0.20), J(0.30)], [R(0.40), O(0.15), R(0.55), O(0.15)], [M('o', 0.60, U(0.30)), R(0.20)], [O(0.40), B(O(0.50)), R(0.15)]],
     ] },
 ];
 
@@ -291,6 +322,7 @@ class Duel extends Phaser.Scene {
   tryParry() {
     if (this.mode !== 'play' || this.over || this.cine) return;
     const p = this.p;
+    if (p.numb > 0) { p.numbTry = 0.15; Sfx.lowBlip(); return; }   // 손이 저려서 검을 못 든다 (대검을 받아낸 직후)
     if (p.state !== 'idle') { this.buf = { kind: 'parry', t: T.inputBuffer }; return; }   // 지금은 못 누르지만 입력은 기억해 둔다
     const gq = this.projs.find((q) => q.grace > 0 && !q.unb);
     if (gq) { this.reflect(gq); return; }
@@ -373,6 +405,7 @@ class Duel extends Phaser.Scene {
     p.cd = Math.max(0, p.cd - dt);
     p.inv = Math.max(0, p.inv - dt);
     p.okT = Math.max(0, p.okT - dt);
+    p.numb = Math.max(0, (p.numb || 0) - dt); p.numbTry = Math.max(0, (p.numbTry || 0) - dt);
     if (p.state === 'dash') {
       p.x += p.dashDir * T.dashSpeed * dt;
       this.ghosts.push({ x: p.x, life: 0.18, max: 0.18 });
@@ -440,6 +473,7 @@ class Duel extends Phaser.Scene {
             }
           } else if (!e.lost && dist > d.far - 12 && !SHOT[e.kind]) e.x += dir * 60 * dt;
         }
+        if (e.pre && !e.swDone && e.wind - e.t >= e.ph) { e.swDone = true; Sfx.swish(); }   // 변초: 자세를 바꾸는 순간
         if (e.glinted) e.fa += dt;
         if (!e.relCue && e.t <= e.rel) {       // 휘두르기 시작: 신호가 꺼져 있으면 바람 가르는 소리만 난다
           e.relCue = true;
@@ -473,11 +507,31 @@ class Duel extends Phaser.Scene {
         break;
       case 'enrage':
         e.t -= dt;
-        if (e.t <= 0) { e.state = 'heavy'; e.t = 0.9; e.wind = 0.9; e.glinted = false; }
+        if (e.t <= 0) {
+          // 결정타는 매번 형태와 모으는 시간이 다르다. 휘두르는 시간(hrel)과 움찔 신호만 일정하다.
+          // o 내려치기 / t 찌르기 / m 변초(내려칠 듯하다가 찌르기) / x 넘어치기(반대편으로 넘어가서 내려치기)
+          // 1단계의 결정타는 정직한 두 가지뿐이고, 2단계부터 변칙이 섞인다
+          const forms = d.noThrust ? (d.hp - e.hp >= 1 ? ['o', 'x'] : ['o']) : (d.hp - e.hp >= 1 ? ['o', 't', 'm', 'x'] : ['o', 't']);
+          const k = pick(forms.length > 1 ? forms.filter((v) => v !== e.lastHk) : forms);
+          e.lastHk = e.hk = k; e.hrel = 0.32; e.hx = false;
+          e.hph = k === 'm' ? 0.3 + Math.random() * 0.25 : 0;
+          const hold = k === 'o' ? 0.3 + Math.random() * 0.7 : k === 't' ? 0.25 + Math.random() * 0.4
+                     : k === 'm' ? e.hph + 0.15 + Math.random() * 0.15 : 0.6 + Math.random() * 0.25;
+          e.state = 'heavy'; e.t = e.wind = hold + e.hrel; e.glinted = false;
+        }
         break;
       case 'heavy':
         e.t -= dt;
-        if (!e.glinted && e.t < 0.2) { e.glinted = true; Sfx.warn(); }
+        if (e.hk === 'x' && !e.hx && e.t <= e.hrel + 0.4) {   // 넘어치기: 모으다가 반대편으로 넘어간다
+          e.hx = true;
+          const tx = p.x + dir * (d.stop + 14);
+          if (tx > 20 && tx < W - 20) {
+            this.streaks.push({ x1: e.x, y1: GROUND - d.h - 6, x2: tx, y2: GROUND - d.h - 6, life: 0.25, max: 0.25, col: 0xff0044, w: 6 });
+            e.x = tx; e.kx = 0; Sfx.dash();
+          }
+        }
+        if (e.hk === 'm' && !e.hx && e.wind - e.t >= e.hph) { e.hx = true; Sfx.swish(); }   // 변초: 자세를 바꾸는 순간
+        if (!e.glinted && e.t <= e.hrel) { e.glinted = true; Sfx.warn(); }   // 휘두르기 시작
         if (e.t <= 0) this.strike(true);
         break;
       case 'recover':
@@ -487,7 +541,16 @@ class Duel extends Phaser.Scene {
         break;
       case 'down':
         e.t -= dt;
-        if (e.t <= 0) { e.state = 'recover'; e.t = 0.6; e.kx = -dir * 170; }
+        if (e.t <= 0) {
+          e.state = 'recover'; e.t = 0.9; e.kx = -dir * 170;
+          // 단계가 바뀐다: 일어서며 기세를 터뜨리고, 이름으로 무엇이 달라지는지 알린다
+          const ph = clamp(d.hp - e.hp, 0, PHASE_NAMES.length - 1);
+          setMsg((ph + 1) + '단계 · ' + PHASE_NAMES[ph]); this.msgT = 1.4;
+          const pc = ph >= 2 ? 0xff0044 : 0xffcd75;
+          this.rings.push({ x: e.x, y: GROUND - d.h / 2, r: 6, vr: 260, life: 0.45, max: 0.45, col: pc });
+          this.burst(e.x, GROUND - d.h / 2, 16, 130, pc);
+          this.cameras.main.shake(180, 0.012); e.flash = 0.18; Sfx.rage();
+        }
         break;
       // 'broken', 'dead': 연출이 제어한다
     }
@@ -513,12 +576,28 @@ class Duel extends Phaser.Scene {
     const e = this.e;
     e.ci++;
     if (e.ci < e.combo.length) {
-      const c = e.combo[e.ci];
+      let c = e.combo[e.ci];
       e.kind = c.k; e.unb = c.k === 'u' || c.k === 'p'; e.rel = e.def.rel[c.k] || RELEASE[c.k];
-      e.state = 'windup'; e.t = e.wind = c.h + e.rel;
+      // 준비 자세 시간: 짧은 연속타(0.3 미만)는 그대로, 보통은 holdMul만큼 줄이고, 일부러 길게 모으는 엇박(0.8 이상)은 조금만 줄인다
+      const hm = e.def.holdMul || T.holdMul;
+      const sc = (h) => (h < 0.3 ? h : h >= 0.8 ? h * 0.8 : h * hm);
+      e.pre = c.pre || null; e.ph = c.ph ? sc(c.ph) : 0; e.swDone = false;
+      // 딜레이 스윙: 자세를 충분히 보여주는 공격은 버티는 시간이 매번 달라진다 (짧은 연속타는 박자를 지킨다)
+      let hold = e.def.jit && c.h >= 0.3 ? sc(c.h) * (1 + Math.random() * e.def.jit) : sc(c.h);
+      // 치고 빠지기(창): 이어지는 공격마다 뒤로 훌쩍 빠졌다가 다시 길게 파고든다. 빠지는 게 보이도록 최소한의 틈을 둔다
+      if (e.def.hitRun && e.ci > 0 && !c.cross && !c.back && c.k !== 'j') { c = { ...c, back: true }; hold = Math.max(hold, 0.30); }
+      e.state = 'windup'; e.t = e.wind = e.ph + hold + e.rel;
+      if (c.cross) {   // 넘어치기: 반대편으로 넘어간다. 벽에 막히면 그냥 제자리에서 친다
+        const pd = sign(this.p.x - e.x), tx = this.p.x + pd * (e.def.stop + 14);
+        if (tx > 20 && tx < W - 20) {
+          this.streaks.push({ x1: e.x, y1: GROUND - e.def.h - 6, x2: tx, y2: GROUND - e.def.h - 6, life: 0.25, max: 0.25, col: e.def.col, w: 6 });
+          e.x = tx; e.kx = 0; Sfx.dash();
+        }
+      }
       e.glinted = false; e.relCue = false; e.fa = 0; e.lost = false;
       e.multi = c.k === 'f' ? 2 : (c.n || 1) - 1;
-      if (SHOT[c.k] && Math.abs(this.p.x - e.x) < 90) e.kx = -sign(this.p.x - e.x) * 260;   // 쏘기 전에 가까우면 뒤로 물러나 거리를 벌린다
+      if (c.back) { e.kx = -sign(this.p.x - e.x) * 340; Sfx.dash(); }   // 물러났다 치기
+      else if (SHOT[c.k] && Math.abs(this.p.x - e.x) < 90) e.kx = -sign(this.p.x - e.x) * 260;   // 쏘기 전에 가까우면 뒤로 물러나 거리를 벌린다
     } else {   // 연속 공격이 끝나면 뒤로 뛰어 물러난다
       e.state = 'recover'; e.t = 0.55; e.kx = -sign(this.p.x - e.x) * 220;
     }
@@ -546,22 +625,28 @@ class Duel extends Phaser.Scene {
       e.combo = []; e.ci = 0;
     }
     e.state = 'strike'; e.t = 0.12; e.heavy = heavy;
-    this.arcs.push({ x: e.x + dir * 6, dir, kind: !heavy && (e.kind === 't' || e.kind === 'f') ? 't' : 'o', life: 0.1, max: 0.1,
+    const ht = heavy && (e.hk === 't' || e.hk === 'm');   // 찌르기로 끝나는 결정타
+    this.arcs.push({ x: e.x + dir * 6, dir, kind: (heavy ? ht : (e.kind === 't' || e.kind === 'f')) ? 't' : (!heavy && e.kind === 'r' ? 'r' : 'o'), life: 0.1, max: 0.1,
                      len: e.def.len + 18, r: Math.max(20, e.def.len + 6),
                      col: heavy ? 0xff0044 : (e.kind === 'u' ? 0xc59bff : 0xffffff) });
-    if (heavy) { e.unb = false; e.kind = 'o'; }
+    if (heavy) { e.unb = false; e.kind = ht ? 't' : 'o'; }
     Sfx.swing();
     const gap = Math.abs(p.x - e.x);
+    const slam = e.def.heft && !heavy && (e.kind === 'o' || e.kind === 'u');   // 대검의 내려치기: 땅이 울린다
+    if (slam) { this.burst(e.x + dir * 22, GROUND - 2, 12, 90, 0x94b0c2); this.cameras.main.shake(120, 0.012); }
+    // 보라색 내려치기는 맞지 않았다면 땅을 가른 충격파가 뒤따른다. 이건 쳐낼 수 있다(흰색)
+    const quakeU = () => { if (slam && e.kind === 'u') this.projs.push({ shape: 'quake', x: e.x + dir * 14, y: GROUND - 6, dir, v: 150 }); };
     // 닿는 순간 대시 중 = 저스트 회피. 대시로 막 벗어난 거리까지는 인정한다
-    if (p.inv > 0 && gap <= e.def.reach + T.dashSpeed * T.dashTime) { this.dodge(heavy); return; }
+    if (p.inv > 0 && gap <= e.def.reach + T.dashSpeed * T.dashTime) { quakeU(); this.dodge(heavy); return; }
     if (gap > e.def.reach) {                     // 헛침: 미리 걸어서 멀어진 건 보상이 없다
       if (!heavy && e.kind === 'j' && e.def.wave) {   // 대검의 내려찍기를 피해 달아나면 바닥을 타고 충격파가 온다
         this.projs.push({ shape: 'quake', x: e.x + dir * 14, y: GROUND - 6, dir, v: 210, unb: true });
       }
+      quakeU();
       return;
     }
     const since = this.clock - p.parryAt;
-    const ok = !e.unb && p.state === 'parry' && since <= (heavy ? T.heavyWindow : T.parryWindow);
+    const ok = !e.unb && p.state === 'parry' && since <= (heavy ? T.heavyWindow : (e.def.pwin || T.parryWindow));
     if (!ok) {
       if (p.state === 'idle') this.pending = { heavy, t: T.lateGrace };
       else this.hurt(heavy);
@@ -617,7 +702,7 @@ class Duel extends Phaser.Scene {
   projHitsEnemy(q) {
     const e = this.e;
     if (e.state === 'down' || e.state === 'dead' || e.state === 'broken') return;
-    e.gauge = Math.min(100, e.gauge + (e.def.reflectGauge || 30));
+    e.gauge = Math.min(100, e.gauge + (e.def.reflectGauge || 30) * T.gaugeMul);
     e.lastParry = this.clock; e.flash = 0.14; e.kx = q.dir * 120;
     this.freeze = 0.08;
     this.cameras.main.shake(100, 0.01);
@@ -643,11 +728,24 @@ class Duel extends Phaser.Scene {
     p.okT = 0.2;                      // 성공 포즈
     p.kx = pd * 40; e.kx = -pd * 150; // 적이 확실하게 밀려난다
     e.state = 'deflected'; e.t = 0.12; e.flash = 0.10;
-    e.gauge = Math.min(100, e.gauge + e.def.gaugePer * (this.focus > 0 ? T.focusGaugeMul : 1));
+    e.gauge = Math.min(100, e.gauge + e.def.gaugePer * T.gaugeMul * (this.focus > 0 ? T.focusGaugeMul : 1));
     e.lastParry = this.clock;
     this.freeze = T.hitstopParry;
     const cam = this.cameras.main;
     cam.shake(110, 0.012);
+    if (e.def.heft) {   // 무거운 무기: 받아낸 쪽이 크게 밀리고, 적은 거의 버틴다. 멈춤과 흔들림도 더 크다
+      p.kx = pd * 200; e.kx = -pd * 50;
+      this.freeze = T.hitstopParry * 1.6; cam.shake(170, 0.022);
+      this.burst(p.x, GROUND - 2, 8, 70, 0x94b0c2);
+      p.numb = p.numbMax = e.def.numb || 0;   // 손이 저리다: 이 시간 동안은 패링을 못 한다 (대시는 된다)
+    }
+    const fl = e.def.feel;
+    if (fl) {           // 무기마다 다른 손맛
+      if (fl.ekx !== undefined) e.kx = -pd * fl.ekx;
+      if (fl.defl) e.t = fl.defl;
+      if (fl.stop) this.freeze = T.hitstopParry * fl.stop;
+      if (fl.shake) { cam.resetFX(); cam.shake(70, fl.shake); }
+    }
     cam.setZoom(1.06); cam.zoomTo(1, 140);   // 순간 줌 펀치
     this.whiteT = 0.07;                      // 화면 전체가 한순간 번쩍
     const cx = p.x - pd * 12, cy = GROUND - 15;
@@ -655,7 +753,7 @@ class Duel extends Phaser.Scene {
     this.rings.push({ x: cx, y: cy, r: 3, vr: 200, life: 0.18, max: 0.18, col: 0xffffff });
     this.burst(cx, cy, 16, 150, 0xffffff);
     this.burst(cx, cy, 10, 90, 0xffcd75);
-    Sfx.clang(1 + e.gauge / 250);
+    Sfx.clang((e.def.heft ? 0.6 : (fl && fl.pitch) || 1) + e.gauge / 250);
     if (e.gauge >= 100) this.rings.push({ x: e.x, y: GROUND - 13, r: 6, vr: 160, life: 0.3, max: 0.3, col: 0xffcd75 });
   }
 
@@ -791,7 +889,11 @@ class Duel extends Phaser.Scene {
       else {
         g.beginPath();
         const r = a.r || 24;
-        if (a.dir > 0) g.arc(a.x, GROUND - 15, r, -1.9, 0.5, false);
+        if (a.kind === 'r') {   // 올려치기: 아래에서 앞으로 올라가는 궤적
+          if (a.dir > 0) g.arc(a.x, GROUND - 15, r, -0.9, 1.3, false);
+          else g.arc(a.x, GROUND - 15, r, Math.PI + 0.9, Math.PI - 1.3, true);
+        }
+        else if (a.dir > 0) g.arc(a.x, GROUND - 15, r, -1.9, 0.5, false);
         else g.arc(a.x, GROUND - 15, r, Math.PI + 1.9, Math.PI - 0.5, true);
         g.strokePath();
       }
@@ -834,8 +936,13 @@ class Duel extends Phaser.Scene {
       g.fillStyle(0x9fe3ff).fillRect(Math.round(p.x - 8), GROUND - 14, 16, 14);
       return;
     }
+    if (p.numb > 0 && p.okT <= 0 && p.flash <= 0) col = p.numbTry > 0 ? 0xffcd75 : 0x5d7fa3;   // 저린 동안 탁해진다. 눌러도 안 되면 노랗게 깜빡
     g.fillStyle(col).fillRect(Math.round(p.x - 6), top, 12, 20);
     g.fillStyle(0x1a1c2c).fillRect(Math.round(p.x + fd * 2 - 1), top + 4, 3, 2); // 눈
+    if (p.numb > 0) {   // 저림이 풀리기까지 남은 시간
+      g.fillStyle(0x333c57).fillRect(Math.round(p.x - 7), top - 5, 14, 2);
+      g.fillStyle(0xffcd75).fillRect(Math.round(p.x - 7), top - 5, Math.ceil(14 * p.numb / (p.numbMax || 1)), 2);
+    }
     const hx = p.x + fd * 6, hy = GROUND - 11;
     if (p.okT > 0 && p.state === 'idle') {   // 성공: 검을 크게 쳐올린 자세
       g.lineStyle(2, 0xffffff).lineBetween(hx, hy, hx + fd * 9, hy - 16);
@@ -843,6 +950,7 @@ class Duel extends Phaser.Scene {
       g.lineStyle(2, 0xffffff).lineBetween(p.x + fd * 10, GROUND - 25, p.x + fd * 10, GROUND - 3);
     } else {
       let tx = fd * 11, ty = 3;
+      if (p.numb > 0) { tx = fd * 3 + (Math.random() * 2 - 1); ty = 10; }   // 손이 저리다: 검이 처지고 떨린다
       if (p.state === 'recover') { tx = fd * 4; ty = 10; }
       if (p.state === 'hurt') { tx = -fd * 6; ty = -8; }
       if (p.state === 'counter') { tx = fd * 14; ty = -7; }
@@ -862,26 +970,31 @@ class Duel extends Phaser.Scene {
     let nocked = false, pull = 0, aim = 0;   // 활: 화살을 메겼는가, 당긴 정도, 겨눈 각도
     const air = this.airOf(e);
     // 섬광 신호: 노랑 = 패링, 보라 = 대시, 빨강 = 결정타. 페이크는 켜지지 않는다
-    const flashOn = (e.state === 'windup' && e.glinted) || (e.state === 'heavy' && e.t < 0.2);
+    const flashOn = (e.state === 'windup' && e.glinted) || (e.state === 'heavy' && e.t <= e.hrel && e.t > e.hrel * 0.65);
     const flashCol = e.state === 'heavy' ? 0xffffff : (e.unb ? 0xc59bff : 0xffe14a);
     if (e.state === 'windup') {
       const hold = Math.max(0.01, e.wind - e.rel);
-      const kh = clamp((e.wind - e.t) / Math.min(0.18, hold), 0, 1);   // 준비 자세로 들어가는 정도
+      // 변초: 앞쪽 ph초 동안은 가짜 자세(pre)를 보여주다가, 진짜 자세로 다시 잡는다
+      const el = e.wind - e.t, pre = !!e.pre && el < e.ph, pk = pre ? e.pre : e.kind;
+      const kh = clamp((pre ? el : el - (e.ph || 0)) / Math.min(0.18, hold), 0, 1);   // 준비 자세로 들어가는 정도
       const kr = e.t <= e.rel ? 1 - e.t / e.rel : 0;                   // 휘두르기 진행 (0 → 1, 1에서 닿는다)
       // 휘두르기는 두 박으로 나뉜다: 앞 35%는 뒤로 한 번 더 움찔(이게 "지금 온다"는 신호),
       // 나머지는 점점 빨라지며 한 번에 끊어 친다. 느릿하게 내려오는 구간이 없다.
       const tell = kr > 0 ? Math.min(1, kr / 0.35) : 0;
       const sw = kr > 0.35 ? Math.pow((kr - 0.35) / 0.65, 2.5) : 0;
-      if (e.kind === 't' || e.kind === 'f') {   // 찌르기: 검을 수평으로 뒤로 당겼다가 내지른다
+      if (pk === 't' || pk === 'f') {   // 찌르기: 검을 수평으로 뒤로 당겼다가 내지른다
         ang = lerp(0.5, 0, kh); hand = lerp(0, -8, kh) - 3 * tell + 15 * sw; lean = lerp(0, -4, kh) - 2 * tell + 11 * sw;
-        twin = twin || e.kind === 'f';   // 연속 찌르기는 검이 두 겹으로 보인다
-      } else if (e.kind === 'j') {              // 점프 내려찍기: 웅크렸다가 뛰어올라 떨어지며 찍는다
+        twin = twin || pk === 'f';   // 연속 찌르기는 검이 두 겹으로 보인다
+      } else if (pk === 'j') {             // 점프 내려찍기: 웅크렸다가 뛰어올라 떨어지며 찍는다
         squash = kr > 0 ? 0 : 6 * kh;
         ang = kr > 0.7 ? lerp(-2.2, 0.3, (kr - 0.7) / 0.3) : lerp(0.5, -2.2, Math.max(kh, tell));
         lean = kr > 0 ? 3 : -2 * kh;
       } else if (bow) {                         // 활: 시위를 당겼다가 놓는다
         nocked = true; pull = 4 * kh + 3 * tell - 7 * sw; aim = e.kind === 'l' ? -0.95 : 0; lean = -kh;
-      } else if (e.kind === 's') {              // 검기: 검을 뒤로 낮게 뺐다가 올려 벤다
+      } else if (pk === 'r') {              // 올려치기: 몸을 낮추고 검끝을 땅에 댔다가, 아래에서 위로 올려 벤다
+        ang = lerp(lerp(0.5, 1.5, kh) + 0.25 * tell, -1.3, sw); lean = lerp(0, 2, kh) - 3 * tell + 8 * sw;
+        squash = 5 * kh * (1 - sw);
+      } else if (pk === 's') {              // 검기: 검을 뒤로 낮게 뺐다가 올려 벤다
         ang = lerp(lerp(0.5, 2.6, kh) + 0.3 * tell, -0.6, sw); lean = lerp(0, -3, kh) + 4 * sw;
         bladeCol = 0x73eff7;
       } else {                                  // 내려치기: 머리 위로 들었다가 내려친다
@@ -889,11 +1002,12 @@ class Duel extends Phaser.Scene {
       }
       if (kr > 0 && kr < 0.35) { bladeCol = 0xffffff; bladeW = Math.max(2, d.bw); }     // 움찔하는 순간 날이 번뜩인다
       if (kr === 0 && hold >= 0.7 && e.wind - e.t > 0.35) jx = Math.random() * 2 - 1;   // 길게 모으는 중: 떤다
-      if (e.unb) { col = 0x7b4fd6; bladeCol = 0xc59bff; bladeW = 2; }   // 패링 불가: 보라색
+      if (e.unb && !pre) { col = 0x7b4fd6; bladeCol = 0xc59bff; bladeW = 2; }   // 패링 불가: 보라색 (변초면 자세를 바꾼 뒤부터)
       else if (flashOn) { bladeCol = 0xffe14a; bladeW = 2; }
     } else if (e.state === 'strike') {
       if (e.kind === 't' || e.kind === 'f') { lean = 5; ang = 0; hand = 4; twin = twin || e.kind === 'f'; }
       else if (e.kind === 's' && !e.heavy) { lean = 2; ang = -0.6; }
+      else if (e.kind === 'r' && !e.heavy) { lean = 5; ang = -1.3; }
       else { lean = 4; ang = 0.3; }
       if (e.heavy) { bladeCol = 0xff0044; bladeW = Math.max(2, d.bw); len = Math.max(22, d.len); }
       else if (e.unb) { col = 0x7b4fd6; bladeCol = 0xc59bff; bladeW = 2; }
@@ -909,10 +1023,18 @@ class Duel extends Phaser.Scene {
     else if (e.state === 'broken') { lean = -6; ang = -3.0; }
     else if (e.state === 'enrage') { col = 0xef7d57; ang = -1.4; jx = Math.random() * 2 - 1; }
     else if (e.state === 'heavy') {
-      col = 0xff0044; lean = -3; ang = -2.4; len = Math.max(22, d.len); bladeCol = 0xff0044; bladeW = Math.max(2, d.bw);
-      jx = Math.random() * 2 - 1;
-      // 줄어드는 원: 적에게 닿는 순간이 패링 타이밍
-      g.lineStyle(1, 0xff0044, 0.9).strokeCircle(e.x, GROUND - d.h / 2, d.h / 2 + e.t * 55);
+      col = 0xff0044; len = Math.max(22, d.len); bladeCol = 0xff0044; bladeW = Math.max(2, d.bw);
+      // 일반 공격과 같은 문법: 모으다가(떤다) 움찔하고 한 번에 끊어 친다. 타이밍을 알려주는 원은 없다.
+      const kr = e.t <= e.hrel ? 1 - e.t / e.hrel : 0;
+      const tell = kr > 0 ? Math.min(1, kr / 0.35) : 0, sw = kr > 0.35 ? Math.pow((kr - 0.35) / 0.65, 2.5) : 0;
+      const kh = clamp((e.wind - e.t - (e.hk === 'm' && e.hx ? e.hph : 0)) / 0.15, 0, 1);
+      if (e.hk === 't' || (e.hk === 'm' && e.hx)) {   // 찌르기 자세
+        ang = lerp(e.hk === 'm' ? -2.2 : 0.5, 0, kh); hand = lerp(0, -8, kh) - 3 * tell + 15 * sw; lean = lerp(0, -4, kh) - 2 * tell + 11 * sw;
+      } else {                                        // 내려치기 자세
+        ang = lerp(lerp(0.5, -2.2, kh) - 0.35 * tell, 0.3, sw); lean = lerp(0, -3, kh) - 2 * tell + 9 * sw;
+      }
+      if (kr === 0) jx = Math.random() * 2 - 1;
+      else if (kr < 0.35) bladeCol = 0xffffff;        // 움찔하는 순간 날이 번뜩인다
     }
     const pop = e.state === 'windup' ? Math.max(0, 1 - e.fa / 0.12) : 0;   // 섬광이 터진 직후 1 → 0
     if (flashOn && pop > 0.4) col = flashCol;      // 켜지는 순간 몸 전체가 물든다
@@ -922,7 +1044,10 @@ class Duel extends Phaser.Scene {
     if (air > 0) g.fillStyle(0x000000, 0.4).fillRect(Math.round(e.x - hw), GROUND - 1, d.w, 2);   // 그림자: 떨어질 자리
     g.fillStyle(col).fillRect(Math.round(bx - hw), top, d.w, d.h - squash);
     if (flashOn) g.lineStyle(1, flashCol).strokeRect(Math.round(bx - hw - 1) - 0.5, top - 1.5, d.w + 3, d.h + 2);
-    g.fillStyle(0x1a1c2c).fillRect(Math.round(bx + fd * 2 - 1), top + 5, 3, 2);
+    // 단계 표시: 눈빛이 바뀌고(2단계 노랑, 3단계 빨강), 3단계에는 몸 주위로 붉은 기운이 일렁인다
+    const eph = e.state === 'dead' ? 0 : d.hp - e.hp;
+    if (eph >= 2 && e.state !== 'heavy') g.lineStyle(1, 0xff0044, 0.25 + 0.25 * Math.random()).strokeRect(Math.round(bx - hw - 1) - 0.5, top - 1.5, d.w + 3, d.h - squash + 2);
+    g.fillStyle(eph >= 2 ? 0xff0044 : eph === 1 ? 0xffcd75 : 0x1a1c2c).fillRect(Math.round(bx + fd * 2 - 1), top + 5, 3, 2);
     const hx = bx + fd * (hw + hand), hy = GROUND - Math.round(d.h * 0.58) - lift - air;
     const tx = hx + fd * Math.cos(ang) * len, ty = hy + Math.sin(ang) * len;
     if (bow && e.state !== 'heavy' && e.state !== 'strike' || bow && e.state === 'strike' && !e.heavy) {
