@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>패링 프로토타입</title>
+<style>
+  body { margin: 0; background: #0d0e16; color: #c8cbd8; font-family: "Malgun Gothic", sans-serif;
+         display: flex; flex-direction: column; align-items: center; }
+  #wrap { position: relative; width: min(96vw, 960px); aspect-ratio: 16 / 9; margin-top: 12px; background: #1a1c2c; }
+  #game { width: 100%; height: 100%; }
+  #game canvas { image-rendering: pixelated; }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+         pointer-events: none; text-align: center; white-space: pre-line; font-weight: 800;
+         font-size: clamp(18px, 4vw, 40px); color: #fff; text-shadow: 0 3px 0 #000; }
+  #help { width: min(96vw, 960px); font-size: 14px; line-height: 1.7; }
+  #help b { color: #ffcd75; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="game"></div>
+  <div id="msg"></div>
+</div>
+<div id="help">
+  <p><b>조작</b> — 이동: ← → 또는 A D / 패링: 스페이스, J, K 또는 마우스 클릭 / 대시: Shift 또는 L (방향키 없이 누르면 뒤로) / 재시작: R</p>
+  <p><b>신호</b> — 적이 노랗게 빛나면 패링, 보라색으로 빛나면 대시. 빛나지 않고 휘두르는 척만 하면 페이크이니 누르지 마세요.</p>
+  <p><b>규칙</b> — 패링하면 노란 게이지가 쌓입니다. 게이지가 가득 차면 적이 물러났다가 붉게 빛나는 결정타를 날립니다.
+     줄어드는 원이 적에게 닿는 순간 패링하면 카운터가 들어갑니다. 카운터 3번이면 승리.</p>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+<script>
+  // 개발 중에는 항상 최신 game.js를 받도록 캐시를 피한다
+  const sc = document.createElement('script');
+  sc.src = 'game.js?t=' + Date.now();
+  document.body.appendChild(sc);
+</script>
+</body>
+</html>

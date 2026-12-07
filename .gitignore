@@ -1,0 +1,11 @@
+# 개인 설정
+.claude/settings.local.json
+
+# 작업 중 임시 폴더 (새 버전은 next/ 에서 만들고, 확인되면 루트로 올린다)
+next/
+
+# OS, 에디터
+.DS_Store
+Thumbs.db
+.vscode/
+node_modules/
