@@ -9,3 +9,4 @@ next/
 Thumbs.db
 .vscode/
 node_modules/
+*.zip

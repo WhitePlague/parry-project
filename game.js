@@ -680,7 +680,10 @@ class Duel extends Phaser.Scene {
         continue;
       }
       q.x += q.dir * q.v * dt;
-      if (!q.back && !q.dodged && Math.abs(q.x - p.x) < 8) touch(q);
+      // 대시 중에는 스쳐 지나가는 거리까지 회피로 인정한다. 뒤로 대시하면 화살과 같은 방향이라,
+      // 이게 없으면 대시가 끝난 직후에 화살이 따라와 맞는다 (근접 공격의 "막 벗어난 거리까지 인정"과 같은 규칙)
+      const near = p.inv > 0 ? 8 + T.dashSpeed * T.dashTime * 0.6 : 8;
+      if (!q.back && !q.dodged && Math.abs(q.x - p.x) < near) touch(q);
       else if (q.back && Math.abs(q.x - e.x) < 10) { q.dead = true; this.projHitsEnemy(q); }
       if (q.x < -20 || q.x > W + 20) q.dead = true;
     }
