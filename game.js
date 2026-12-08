@@ -245,16 +245,6 @@ const Sfx = {
 
 const msgEl = document.getElementById('msg');
 const setMsg = (s) => { msgEl.textContent = s; };
-const showEnemy = (d, i) => {
-  const el = document.getElementById('ename');
-  if (el) el.textContent = (i + 1) + '. ' + d.name + ' — ' + d.desc;
-};
-const showSignal = () => {
-  const el = document.getElementById('sig');
-  if (el) el.textContent = T.signal ? '켜짐' : '꺼짐';
-};
-showSignal();
-
 class Duel extends Phaser.Scene {
   create() {
     this.g = this.add.graphics();
@@ -271,7 +261,7 @@ class Duel extends Phaser.Scene {
         return;
       }
       if (ev.code === 'Escape' || ev.code === 'KeyP') { if (this.over) this.openMenu(); else this.openPause(); return; }
-      if (ev.code === 'Digit9') { T.signal = !T.signal; showSignal(); return; }
+      if (ev.code === 'Digit9') { T.signal = !T.signal; return; }
       if (ev.code === 'KeyR') this.begin(this.startStage, this.single);
       else if (ev.code === 'Space' || ev.code === 'KeyJ' || ev.code === 'KeyK') this.tryParry();
       else if (ev.code === 'ShiftLeft' || ev.code === 'ShiftRight' || ev.code === 'KeyL') this.tryDash();
@@ -364,7 +354,6 @@ class Duel extends Phaser.Scene {
                combo: [], ci: 0, wind: 1, lastParry: -9, glinted: false, unb: false, kind: 'o', rel: 0.3,
                relCue: false, fa: 0, bag: [], bagPhase: -1, stepT: 0, lost: false, multi: 0 };
     this.projs = [];
-    showEnemy(def, stage);
   }
 
   announce() { setMsg(ENEMIES[this.stage].name); this.msgT = 1.0; }
