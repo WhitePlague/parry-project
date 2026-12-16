@@ -32,6 +32,8 @@ const T = {
   flashLead: 0.30,       // 공격이 닿기 몇 초 전에 섬광 신호가 켜지는가
   hopRange: 64,          // 궁수: 이 거리 안으로 들어오면 뒤로 뛰며 쏜다
   hopWait: 2.5,          // 궁수: 뛰며 쏜 뒤 다시 뛰기까지의 시간
+  bossHeavyGap: 12,      // 보스: 주황색 강공격을 낸 뒤 다른 콤보를 이만큼 내야 다시 나온다
+  swapTime: 0.4,         // 보스: 무기를 바꿔 쥐는 시간. 무엇을 들었는지 알아볼 틈
   inputBuffer: 0.18,     // 못 누르는 상태(피격, 빈틈)에서 누른 입력을 이 시간 동안 기억했다가 풀리는 즉시 실행
   hurtStun: 0.20,        // 맞았을 때 굳는 시간
   lateGrace: 0.04,       // 맞은 직후 이 시간 안에 눌러도 패링으로 인정 (살짝 늦은 입력 구제)
@@ -162,6 +164,32 @@ const ENEMIES = [
     ] },
 ];
 
+// 보스: 무기를 바꿔 든다. 지금 든 무기의 거리, 속도를 그대로 써서, 앞에서 익힌 타이밍이 통한다.
+// 콤보를 한두 번 낸 뒤 뒤로 뛰며 무기를 돌려 바꿔 쥔다(T.swapTime). 검 → 창 → 쌍검 순서.
+// 1단계 복습(원래 패턴) / 2단계 기출변형(아는 시작, 다른 끝) / 3단계 급습 교체(콤보 중간에 무기가 바뀐다)
+// at(무기, 타): 그 타를 치기 직전에 무기를 바꾼다. 0 검, 1 창, 2 쌍검, 3 대검(마무리에만 잠깐 꺼낸다)
+// 바꾸는 타의 준비 시간은 0.18. 0.29는 여유가 남는다는 의견이었다. 휘두르는 시간과 합쳐 사람이 보고 누를 수 있어야 한다.
+const at = (arm, c) => ({ ...c, arm });
+const BOSS_VAR = [
+  [[O(0.45), R(0.15), D(0.29)], [Th(0.45), Th(0.12), M('t', 0.40, O(0.15))], [O(0.45), Z(0.12), B(Th(0.40))], [J(0.35), O(0.15), U(0.40)]],
+  [[Th(0.50), Th(0.30), E(0.29)], [Th(0.50), M('t', 0.45, O(0.20))], [E(0.50), R(0.30)], [Th(0.50), Th(0.30), U(0.40)]],
+  [[C(0.40, 3), at(3, O(0.40))], [C(0.35, 2), D(0.28)], [C(0.40, 3), U(0.35)], [F(0.40), B(J(0.30))]],
+];
+const BOSS_RAID = [
+  [[O(0.40), R(0.12), at(1, Th(0.18))], [Th(0.35), at(2, C(0.18, 3))], [O(0.35), Z(0.12), at(3, O(0.40))], [R(0.40), at(2, C(0.18, 2)), at(0, D(0.18))]],
+  [[Th(0.40), at(2, C(0.18, 3))], [E(0.35), at(0, Z(0.18))], [Th(0.35), Th(0.12), at(3, R(0.40))], [Th(0.40), at(0, O(0.18)), R(0.12)]],
+  [[C(0.35, 3), at(1, E(0.18))], [C(0.30, 2), at(0, D(0.18))], [C(0.30, 3), at(3, J(0.35))], [F(0.30), at(1, Th(0.18)), at(2, C(0.18, 2))]],
+];
+const BOSS_LOOK = { name: '보스', desc: '무기를 바꿔 든다. 검, 창, 쌍검', col: 0x7a5c9e, w: 15, h: 28, hp: 3, boss: true };
+const BOSS = [0, 2, 1].map((src, arm) => {
+  const p = ENEMIES[src].patterns;
+  return { ...ENEMIES[src], ...BOSS_LOOK, patterns: [p[0], [...BOSS_VAR[arm], ...p[1].slice(0, 3)], [...BOSS_RAID[arm], ...p[2].slice(0, 3)]] };
+});
+// 대검: 마무리 한 방용. 두 칸 피해와 들쭉날쭉한 모으기는 뺀다
+BOSS.push({ ...ENEMIES[4], ...BOSS_LOOK, dmg: undefined, jit: 0, patterns: BOSS[0].patterns });
+const BOSS_CYCLE = 3;   // 돌아가며 드는 무기 수 (대검 제외)
+ENEMIES.push(BOSS[0]);
+
 // 쳐내기 궤적: [시작 각, 끝 각] (도). 0은 적 쪽, 90은 위. 같은 종류가 이어지면 두 궤적을 번갈아 쓴다
 const SWINGS = {
   up:   [[-60, 70], [-25, 112]],    // 내려치기를 올려 쳐낸다
@@ -241,6 +269,7 @@ const Sfx = {
   dash() { this.noise(0.12, 0.2, 1500, 6000); },
   focus() { this.tone(1400, 0.5, 'sine', 0.25, 300); this.noise(0.25, 0.15, 0, 900); },
   lowBlip() { this.tone(300, 0.12, 'sawtooth', 0.18, 200); },
+  clang() { this.tone(900, 0.09, 'square', 0.18, 500); this.tone(1500, 0.14, 'triangle', 0.14, 1100); },   // 무기를 바꿔 쥐는 쇳소리
   jump() { this.tone(220, 0.18, 'triangle', 0.2, 520); },
   arrow() { this.noise(0.05, 0.35, 2500); this.tone(1100, 0.07, 'triangle', 0.12, 500); },
   shot() { this.noise(0.14, 0.3, 900, 5000); this.tone(700, 0.14, 'sawtooth', 0.1, 300); },
@@ -282,7 +311,7 @@ class Duel extends Phaser.Scene {
   openMenu() {
     this.mode = 'menu'; setMsg('');
     this.showOverlay('패링 프로젝트', '↑↓ 선택 · Enter 결정', [
-      { label: '연속 도전', sub: '검객부터 다섯 상대를 차례로', act: () => this.begin(0, false) },
+      { label: '연속 도전', sub: '검객부터 대검까지, 그리고 보스', act: () => this.begin(0, false) },
       ...ENEMIES.map((d, i) => ({ label: d.name, sub: d.desc, act: () => this.begin(i, true) })),
       this.easyItem(() => this.openMenu()),
     ]);
@@ -365,7 +394,7 @@ class Duel extends Phaser.Scene {
     const x = this.p.x < W / 2 ? W - 60 : 60;   // 플레이어 반대편에서 등장
     this.e = { def, x, hp: def.hp, state: 'approach', t: 0, gauge: 0, flash: 0, kx: 0,
                combo: [], ci: 0, wind: 1, lastParry: -9, glinted: false, unb: false, kind: 'o', rel: 0.3,
-               relCue: false, fa: 0, bag: [], bagPhase: -1, stepT: 0, lost: false, multi: 0 };
+               relCue: false, arm: 0, combos: 0, swapAfter: 1, noHeavy: 5, fa: 0, bag: [], bagPhase: -1, stepT: 0, lost: false, multi: 0 };
     this.projs = [];
   }
 
@@ -562,15 +591,36 @@ class Duel extends Phaser.Scene {
         e.stepT -= dt;
         if (e.stepT <= 0) { e.kx = (Math.random() < 0.5 ? -1 : 1) * 70; e.stepT = 0.3; }   // 제자리에서 잔발
         if (dist > d.far + 16 || (dist < d.near - 10 && !cornered)) e.state = 'approach';
+        else if (e.t <= 0 && d.boss && e.combos >= e.swapAfter) {   // 보스: 뒤로 뛰며 무기를 바꾼다
+          e.state = 'swap'; e.t = T.swapTime; e.swapped = false; e.kx = -dir * 230; Sfx.swish();
+        }
         else if (e.t <= 0) {
+          if (d.boss && e.arm >= BOSS_CYCLE) { this.raidSwap(0); break; }   // 대검은 마무리에만 쓰고 도로 넣는다
+          e.combos = (e.combos || 0) + 1;
           const phase = clamp(d.hp - e.hp, 0, d.patterns.length - 1);
           // 패턴을 섞어서 하나씩 꺼낸다 → 한 바퀴 안에 모든 패턴을 한 번씩 본다
           if (e.bagPhase !== phase || e.bag.length === 0) {
             e.bag = d.patterns[phase].slice().sort(() => Math.random() - 0.5); e.bagPhase = phase;
           }
           e.combo = e.bag.pop(); e.ci = -1;
+          if (d.boss) {   // 보스는 무기를 바꿀 때마다 목록을 새로 섞어 강공격이 자주 뽑힌다. 사이를 벌린다
+            const heavy = (c) => c.some((x) => x.k === 'h');
+            if (heavy(e.combo) && e.noHeavy > 0) e.combo = e.bag.pop() || d.patterns[phase][0];
+            e.noHeavy = heavy(e.combo) ? T.bossHeavyGap : e.noHeavy - 1;
+          }
           this.nextStrike();
         }
+        break;
+      case 'swap':
+        calm();
+        e.t -= dt;
+        if (!e.swapped && e.t <= T.swapTime / 2) {   // 한가운데에서 새 무기가 나온다
+          e.swapped = true; e.arm = (e.arm + 1) % BOSS_CYCLE; e.def = BOSS[e.arm];
+          e.bag = []; e.bagPhase = -1; e.trail = [];
+          this.rings.push({ x: e.x, y: GROUND - e.def.h / 2, r: 5, vr: 170, life: 0.25, max: 0.25, col: 0xffffff });
+          Sfx.ting();
+        }
+        if (e.t <= 0) { e.state = 'approach'; e.combos = 0; e.swapAfter = 1 + Math.floor(Math.random() * 2); }
         break;
       case 'windup':
         e.t -= dt;
@@ -677,11 +727,20 @@ class Duel extends Phaser.Scene {
     return Math.sin((1 - e.t / e.rel) * Math.PI) * 34;
   }
 
+  raidSwap(arm) {
+    const e = this.e;
+    e.arm = arm; e.def = BOSS[arm]; e.trail = []; e.bag = []; e.bagPhase = -1; e.raidAt = this.clock;
+    this.rings.push({ x: e.x, y: GROUND - e.def.h / 2, r: 6, vr: 220, life: 0.25, max: 0.25, col: 0xffffff });
+    this.burst(e.x, GROUND - e.def.h / 2, 8, 90, 0xdfe7f2);
+    Sfx.clang();
+  }
+
   nextStrike() {
     const e = this.e;
     e.ci++;
     if (e.ci < e.combo.length) {
       let c = e.combo[e.ci];
+      if (c.arm !== undefined && c.arm !== e.arm) this.raidSwap(c.arm);   // 보스: 콤보 중간에 무기를 바꾼다
       e.kind = c.k; e.unb = c.k === 'u' || c.k === 'p'; e.rel = c.rel || e.def.rel[c.k] || RELEASE[c.k]; e.c = c;
       // 준비 자세 시간: 짧은 연속타(0.3 미만)는 그대로, 보통은 holdMul만큼 줄이고, 일부러 길게 모으는 엇박(0.8 이상)은 조금만 줄인다
       const hm = e.def.holdMul || T.holdMul;
@@ -690,7 +749,7 @@ class Duel extends Phaser.Scene {
       // 딜레이 스윙: 자세를 충분히 보여주는 공격은 버티는 시간이 매번 달라진다 (짧은 연속타는 박자를 지킨다)
       let hold = e.def.jit && c.h >= 0.3 ? sc(c.h) * (1 + Math.random() * e.def.jit) : sc(c.h);
       // 치고 빠지기(창): 이어지는 공격마다 뒤로 훌쩍 빠졌다가 다시 길게 파고든다. 빠지는 게 보이도록 최소한의 틈을 둔다
-      if (e.def.hitRun && e.ci > 0 && !c.cross && !c.back && c.k !== 'j') { c = { ...c, back: true }; hold = Math.max(hold, 0.30); }
+      if (e.def.hitRun && e.ci > 0 && c.arm === undefined && !c.cross && !c.back && c.k !== 'j') { c = { ...c, back: true }; hold = Math.max(hold, 0.30); }
       e.state = 'windup'; e.t = e.wind = e.ph + hold + e.rel;
       if (c.cross) {   // 넘어치기: 반대편으로 넘어간다. 벽에 막히면 그냥 제자리에서 친다
         const pd = sign(this.p.x - e.x), tx = this.p.x + pd * (c.gap || e.def.stop + 14);
@@ -1311,6 +1370,7 @@ class Duel extends Phaser.Scene {
       } else {                                  // 내려치기: 머리 위로 들었다가 내려친다
         ang = lerp(lerp(rest, -2.2, kh) - 0.35 * tell, 0.3, sw); lean = lerp(0, -3, kh) - 2 * tell + 9 * sw;
       }
+      if (this.clock - (e.raidAt ?? -9) < 0.18) { bladeCol = 0xffffff; bladeW = Math.max(2, d.bw) + 1; }   // 방금 바꿔 쥔 무기가 번뜩인다
       if (kr > 0 && kr < (pk === 'd' || (e.c && e.c.slow) ? 0.2 : 0.35)) { bladeCol = 0xffffff; bladeW = Math.max(2, d.bw); }     // 움찔하는 순간 날이 번뜩인다
       if (kr === 0 && hold >= 0.7 && e.wind - e.t > 0.35) jx = Math.random() * 2 - 1;   // 길게 모으는 중: 떤다
       if (e.unb && !pre) { col = 0xe0162b; bladeCol = 0xff3b3b; bladeW = 2; }
@@ -1347,6 +1407,9 @@ class Duel extends Phaser.Scene {
         ang = 0; hand = 4 - 12 * back + 15 * out; lean = 5 - 9 * back + 10 * out; twin = true;
         if (kf < 0.5) { bladeCol = 0xffffff; bladeW = 2; }
       }
+    } else if (e.state === 'swap') {   // 무기 교체: 크게 돌려 쥔다. 새 무기는 번뜩인다
+      ang = rest + (1 - e.t / T.swapTime) * Math.PI * 4; lean = -2; hand = 2;
+      if (e.swapped) { bladeCol = 0xffffff; bladeW = Math.max(2, d.bw); }
     } else if (e.state === 'deflected') { lean = -4; ang = -2.7; }
     else if (e.state === 'lock') { lean = 5; ang = -1.0; jx = Math.random() - 0.5; col = 0xff8a3d; }   // 힘겨루기: 몸을 실어 누른다
     else if (e.state === 'stagger') {   // 무너짐: 무릎이 꺾이고 검끝이 땅에 닿은 채 휘청인다
@@ -1398,7 +1461,7 @@ class Duel extends Phaser.Scene {
     }
     if (spear) {   // 창: 몸 가까이에서 두 손으로 쥐고 길게 내민다
       hx = bx + fd * (hand + 3); hy += 2;
-      if (ang > 0.5 && ang < 2) ang = 0.5 + (ang - 0.5) * 0.25;   // 아래를 겨눌 때 긴 자루가 몸을 세로로 꿰지 않게, 앞쪽 땅을 찍듯 눕힌다
+      if (e.state !== 'swap' && ang > 0.5 && ang < 2) ang = 0.5 + (ang - 0.5) * 0.25;   // 아래를 겨눌 때 긴 자루가 몸을 세로로 꿰지 않게, 앞쪽 땅을 찍듯 눕힌다
       tx = hx + fd * Math.cos(ang) * (len + 9); ty = hy + Math.sin(ang) * (len + 9);
       if (ty > GROUND) { const k = (GROUND - hy) / (ty - hy); tx = hx + (tx - hx) * k; ty = GROUND; }
     }
@@ -1462,6 +1525,7 @@ class Duel extends Phaser.Scene {
         else if (k === 'c' && e.state === 'windup' && e.t > e.rel * 0.65) { oa = -2.25; oh = 6; }   // 번갈아 베기 준비: 엇갈려 든다
         else if (atk && k === 'f') { oa = 0; oh = -11; oy = hy + 8; }       // 연속 찌르기: 쉬는 검은 뒤로 당긴 채 다음 차례를 기다린다
         else if (atk) { oa = -1.35; oh = -4; }                              // 한 손으로 칠 때: 다른 검은 몸 가까이 세워 막는다
+        else if (e.state === 'swap') { oa = ang + Math.PI; oh = -2; }
         else if (e.state === 'deflected' || e.state === 'stagger' || e.state === 'broken') { oa = ang + 0.6; oh = -2; }
         const ox = bx + fd * (hw + oh + 3), ex = ox + fd * Math.cos(oa) * len, ey = oy + Math.sin(oa) * len;
         const hilt = (x, y, a) => g.lineStyle(1, 0xc8a26a).lineBetween(x + Math.sin(a) * 2.5, y - fd * Math.cos(a) * 2.5, x - Math.sin(a) * 2.5, y + fd * Math.cos(a) * 2.5);
